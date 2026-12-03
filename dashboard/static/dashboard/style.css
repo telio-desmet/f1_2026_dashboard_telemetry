@@ -1,0 +1,30 @@
+body {
+  font-family: system-ui, sans-serif;
+  margin: 0;
+  background: #0f1115;
+  color: #e8eaed;
+}
+
+main {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+section {
+  margin-top: 24px;
+}
+
+#status {
+  color: #9aa0a6;
+}
+
+li {
+  margin: 4px 0;
+}
+
+strong {
+  display: inline-block;
+  min-width: 3ch;
+  color: #8ab4f8;
+}

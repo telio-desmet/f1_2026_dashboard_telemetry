@@ -1,0 +1,38 @@
+{% load static %}
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>F1 2026 Telemetry</title>
+  <link rel="stylesheet" href="{% static 'dashboard/style.css' %}">
+</head>
+<body>
+  <main>
+    <h1>F1 2026 Telemetry</h1>
+    <p id="status"></p>
+
+    <section>
+      <h2>Positions</h2>
+      <ol id="positions"></ol>
+    </section>
+
+    <section>
+      <h2>Dépassements</h2>
+      <ul id="overtakes"></ul>
+    </section>
+
+    <section>
+      <h2>Hors course</h2>
+      <ul id="not-running"></ul>
+    </section>
+
+    <section>
+      <h2>Time Trial</h2>
+      <ul id="time-trial"></ul>
+    </section>
+  </main>
+
+  <script src="{% static 'dashboard/dashboard.js' %}" defer></script>
+</body>
+</html>
