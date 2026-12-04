@@ -4,34 +4,72 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>F1 2026 Telemetry</title>
+  <meta name="theme-color" content="#0b0b0f">
+  <title>F1 2026 · Télémétrie</title>
   <link rel="stylesheet" href="{% static 'dashboard/style.css' %}">
 </head>
 <body>
-  <main>
-    <h1>F1 2026 Telemetry</h1>
-    <p id="status"></p>
+  <header class="f1-header">
+    <div class="f1-header__left">
+      <span class="f1-logo" aria-label="F1">F1</span>
+      <span class="f1-header__title">F1&nbsp;2026 <span class="f1-header__sub">TÉLÉMÉTRIE</span></span>
+    </div>
+    <div class="f1-header__right">
+      <span class="chip chip--track" id="track">MONZA</span>
+      <span class="chip chip--format" id="format">2026</span>
+      <span class="live" id="live"><span class="live__dot"></span><span id="live-text">CONNEXION…</span></span>
+    </div>
+  </header>
 
-    <section>
-      <h2>Positions</h2>
-      <ol id="positions"></ol>
+  <div class="statusbar" id="status">…</div>
+
+  <main class="layout">
+    <section class="panel panel--timing">
+      <div class="panel__head">
+        <h2>CLASSEMENT</h2>
+        <span class="panel__meta" id="lap-counter"></span>
+      </div>
+      <div class="timing">
+        <div class="timing__row timing__row--head" aria-hidden="true">
+          <span class="c-pos">POS</span>
+          <span class="c-team"></span>
+          <span class="c-driver">PILOTE</span>
+          <span class="c-num">N°</span>
+          <span class="c-team-name">ÉQUIPE</span>
+          <span class="c-status">STATUT</span>
+        </div>
+        <ol class="timing__body" id="positions"></ol>
+        <p class="empty" id="positions-empty">En attente de données…</p>
+      </div>
     </section>
 
-    <section>
-      <h2>Dépassements</h2>
-      <ul id="overtakes"></ul>
-    </section>
+    <aside class="side">
+      <section class="panel">
+        <div class="panel__head"><h2>DÉPASSEMENTS</h2></div>
+        <ul class="feed" id="overtakes"></ul>
+        <p class="empty" id="overtakes-empty">Aucun dépassement</p>
+      </section>
 
-    <section>
-      <h2>Hors course</h2>
-      <ul id="not-running"></ul>
-    </section>
+      <section class="panel">
+        <div class="panel__head"><h2>HORS COURSE</h2></div>
+        <ul class="feed" id="not-running"></ul>
+        <p class="empty" id="not-running-empty">Personne</p>
+      </section>
 
-    <section>
-      <h2>Time Trial</h2>
-      <ul id="time-trial"></ul>
-    </section>
+      <section class="panel">
+        <div class="panel__head"><h2>TIME TRIAL</h2></div>
+        <ul class="feed" id="time-trial"></ul>
+        <p class="empty" id="time-trial-empty">—</p>
+      </section>
+    </aside>
   </main>
+
+  <footer class="f1-footer">
+    <span>Télémétrie UDP · port <strong id="port">20777</strong></span>
+    <span>Format paquet <strong id="pkt-format">?</strong></span>
+    <span>Paquets reçus <strong id="pkt-count">0</strong></span>
+    <span id="pkt-error" class="f1-footer__error"></span>
+  </footer>
 
   <script src="{% static 'dashboard/dashboard.js' %}" defer></script>
 </body>
