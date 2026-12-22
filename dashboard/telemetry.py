@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import socket
 import struct
 import threading
@@ -14,6 +15,8 @@ PACKET_FORMAT_DEFAULT = 2026
 
 HEADER = struct.Struct("<HBBBBBQfIIBB")  # 29 octets
 
+PACKET_MOTION = 0
+PACKET_SESSION = 1
 PACKET_LAP_DATA = 2
 PACKET_EVENT = 3
 PACKET_PARTICIPANTS = 4
@@ -30,13 +33,67 @@ RETIREMENT_REASON_FINISHED = 2
 
 MAX_CARS = 24
 
+# CarMotionData, F1 2026 (G-forces quantifiées en int16 -> 54 octets/voiture)
+CAR_MOTION = struct.Struct("<ffffffhhhhhhhhhfff")  # 54 octets
+MOTION_WORLD_POS_OFFSET = 0  # x, y, z float32
+
+# PacketSessionData, offsets absolus depuis le début du paquet UDP
+SESSION_TOTAL_LAPS_OFFSET = HEADER.size + 3  # 32 (uint8)
+SESSION_TRACK_LENGTH_OFFSET = HEADER.size + 4  # 33 (uint16)
+SESSION_TYPE_OFFSET = HEADER.size + 6  # 35 (uint8)
+SESSION_TRACK_ID_OFFSET = HEADER.size + 7  # 36 (int8)
+PACKET_SESSION_MIN_SIZE = SESSION_TRACK_ID_OFFSET + 1  # 37
+
+TRACK_POINTS_MIN_STEP_M = 12.0
+TRACK_POINTS_MAX = 600
+TRACK_START_NEAR_M = 450.0
+TRACK_WRAP_DROP_M = 1000.0
+TRACK_LOOP_CLOSE_M = 40.0
+TRACK_MIN_POINTS = 40
+TRACK_MIN_LENGTH_FALLBACK_M = 1500.0
+
+TRACK_NAMES: dict[int, tuple[str, str]] = {
+    0: ("MELBOURNE", "Albert Park Circuit"),
+    1: ("PAUL RICARD", "Circuit Paul Ricard"),
+    2: ("SHANGHAI", "Shanghai International Circuit"),
+    3: ("BAHRAIN", "Bahrain International Circuit"),
+    4: ("CATALUNYA", "Circuit de Barcelona-Catalunya"),
+    5: ("MONACO", "Circuit de Monaco"),
+    6: ("MONTREAL", "Circuit Gilles-Villeneuve"),
+    7: ("SILVERSTONE", "Silverstone Circuit"),
+    8: ("HOCKENHEIM", "Hockenheimring"),
+    9: ("HUNGARORING", "Hungaroring"),
+    10: ("SPA", "Circuit de Spa-Francorchamps"),
+    11: ("MONZA", "Autodromo Nazionale Monza"),
+    12: ("SINGAPORE", "Marina Bay Street Circuit"),
+    13: ("SUZUKA", "Suzuka Circuit"),
+    14: ("ABU DHABI", "Yas Marina Circuit"),
+    15: ("TEXAS", "Circuit of The Americas"),
+    16: ("BRAZIL", "Autódromo José Carlos Pace"),
+    17: ("AUSTRIA", "Red Bull Ring"),
+    18: ("SOCHI", "Sochi Autodrom"),
+    19: ("MEXICO", "Autódromo Hermanos Rodríguez"),
+    20: ("BAKU", "Baku City Circuit"),
+    25: ("HANOI", "Hanoi Street Circuit"),
+    26: ("ZANDVOORT", "Circuit Zandvoort"),
+    27: ("IMOLA", "Autodromo Enzo e Dino Ferrari"),
+    28: ("PORTIMÃO", "Autódromo Internacional do Algarve"),
+    29: ("JEDDAH", "Jeddah Corniche Circuit"),
+    30: ("MIAMI", "Miami International Autodrome"),
+    31: ("LAS VEGAS", "Las Vegas Strip Circuit"),
+    32: ("LOSAIL", "Losail International Circuit"),
+    39: ("MADRID", "IFEMA Madrid Circuit"),
+}
+
 PARTICIPANT_SIZE = 60
 PARTICIPANT_RACE_NUMBER_OFFSET = 8
 PARTICIPANT_NAME_OFFSET = 10
 PARTICIPANT_NAME_LEN = 32
 
 LAPDATA_SIZE = 57
+LAPDATA_DISTANCE_OFFSET = 20  # m_lapDistance (float32)
 LAPDATA_POSITION_OFFSET = 32  # m_carPosition
+LAPDATA_CURRENT_LAP_OFFSET = 33  # m_currentLapNum
 LAPDATA_RESULT_STATUS_OFFSET = 45  # m_resultStatus
 
 RESULT_ACTIVE = 2
@@ -70,6 +127,16 @@ class Driver:
     number: int
 
 
+@dataclass
+class CarMotion:
+    x: float
+    y: float
+    z: float
+    vx: float
+    vz: float
+    yaw: float
+
+
 class TelemetryState:
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -78,12 +145,33 @@ class TelemetryState:
         self.not_running: dict[int, int] = {}
         self.overtakes: deque[dict[str, Any]] = deque(maxlen=100)
         self.time_trial: list[dict[str, Any]] = []
+        self.motion: dict[int, CarMotion] = {}
+        self.lap_distances: dict[int, float] = {}
+        self.current_laps: dict[int, int] = {}
+        self.player_car_index: int | None = None
+        self.track_id: int | None = None
+        self.track_length: int | None = None
+        self.total_laps: int | None = None
+        self.track_points: list[tuple[float, float]] = []
+        self.track_complete = False
+        self._track_ref_car: int | None = None
+        self._track_started_near_line = False
+        self._track_last_lap_dist: float | None = None
+        self._track_travelled = 0.0
         self.listening = False
         self.error: str | None = None
         self.packet_format: int | None = None
         self.packets_received = 0
         self.last_packet_at: float | None = None
         self.overtake_id = 0
+
+    def _reset_track_trace_unlocked(self) -> None:
+        self.track_points.clear()
+        self.track_complete = False
+        self._track_ref_car = None
+        self._track_started_near_line = False
+        self._track_last_lap_dist = None
+        self._track_travelled = 0.0
 
     def reset_session(self) -> None:
         with self.lock:
@@ -92,6 +180,94 @@ class TelemetryState:
             self.not_running.clear()
             self.overtakes.clear()
             self.time_trial = []
+            self.motion.clear()
+            self.lap_distances.clear()
+            self.current_laps.clear()
+            self.player_car_index = None
+            self.track_id = None
+            self.track_length = None
+            self.total_laps = None
+            self._reset_track_trace_unlocked()
+
+    def _pick_track_ref_car_unlocked(self) -> int | None:
+        if self.player_car_index is not None and self.player_car_index in self.motion:
+            return self.player_car_index
+        if self._track_ref_car is not None and self._track_ref_car in self.motion:
+            if self._track_ref_car not in self.not_running:
+                return self._track_ref_car
+        if self.positions:
+            leader = min(self.positions, key=self.positions.__getitem__)
+            if leader in self.motion:
+                return leader
+        if self.motion:
+            return min(self.motion)
+        return None
+
+    def record_track_sample_unlocked(self) -> None:
+        if self.track_complete:
+            return
+
+        ref_car = self._pick_track_ref_car_unlocked()
+        if ref_car is None:
+            return
+
+        if ref_car != self._track_ref_car:
+            if self._track_ref_car is not None and len(self.track_points) < TRACK_MIN_POINTS:
+                self._reset_track_trace_unlocked()
+            elif self._track_ref_car is not None:
+                return
+            self._track_ref_car = ref_car
+
+        car = self.motion.get(ref_car)
+        if car is None:
+            return
+
+        lap_dist = self.lap_distances.get(ref_car)
+        if lap_dist is not None and (not math.isfinite(lap_dist) or lap_dist < 0):
+            lap_dist = None
+
+        # Détection du passage sur la ligne de départ/arrivée
+        if (
+            lap_dist is not None
+            and self._track_last_lap_dist is not None
+            and lap_dist < self._track_last_lap_dist - TRACK_WRAP_DROP_M
+            and len(self.track_points) >= TRACK_MIN_POINTS
+        ):
+            if self._track_started_near_line:
+                self.track_complete = True
+                self._track_last_lap_dist = lap_dist
+                return
+            # On repart proprement depuis la ligne de départ/arrivée
+            self.track_points.clear()
+            self._track_travelled = 0.0
+            self._track_started_near_line = True
+
+        point = (round(car.x, 1), round(car.z, 1))
+        if not self.track_points:
+            self.track_points.append(point)
+            self._track_started_near_line = lap_dist is not None and lap_dist <= TRACK_START_NEAR_M
+            self._track_last_lap_dist = lap_dist
+            return
+
+        last_x, last_z = self.track_points[-1]
+        step = math.hypot(point[0] - last_x, point[1] - last_z)
+        if step < TRACK_POINTS_MIN_STEP_M:
+            if lap_dist is not None:
+                self._track_last_lap_dist = lap_dist
+            return
+
+        # Repli si m_lapDistance n'est pas renseigné : boucle fermée géométriquement
+        if self._track_travelled >= TRACK_MIN_LENGTH_FALLBACK_M and len(self.track_points) >= TRACK_MIN_POINTS:
+            start_x, start_z = self.track_points[0]
+            if math.hypot(point[0] - start_x, point[1] - start_z) <= TRACK_LOOP_CLOSE_M:
+                self.track_complete = True
+                self._track_last_lap_dist = lap_dist
+                return
+
+        if len(self.track_points) < TRACK_POINTS_MAX:
+            self.track_points.append(point)
+            self._track_travelled += step
+        self._track_last_lap_dist = lap_dist
 
     def note_packet(self, packet_format: int) -> None:
         with self.lock:
@@ -125,9 +301,38 @@ class TelemetryState:
                     "name": self.drivers.get(car_index, Driver("?", 0)).name,
                     "number": self.drivers.get(car_index, Driver("?", 0)).number,
                     "label": self.driver_label(car_index),
+                    "lap": self.current_laps.get(car_index),
+                    "lap_distance": round(self.lap_distances[car_index], 1)
+                    if car_index in self.lap_distances
+                    else None,
                 }
                 for car_index in order
             ]
+
+            cars_motion = [
+                {
+                    "car_index": car_index,
+                    "position": self.positions.get(car_index),
+                    "name": self.drivers.get(car_index, Driver("?", 0)).name,
+                    "number": self.drivers.get(car_index, Driver("?", 0)).number,
+                    "label": self.driver_label(car_index),
+                    "x": round(m.x, 1),
+                    "z": round(m.z, 1),
+                    "vx": round(m.vx, 1),
+                    "vz": round(m.vz, 1),
+                    "yaw": round(m.yaw, 3),
+                    "is_player": car_index == self.player_car_index,
+                    "out": car_index in self.not_running,
+                    "lap_distance": round(self.lap_distances[car_index], 1)
+                    if car_index in self.lap_distances
+                    else None,
+                }
+                for car_index, m in sorted(self.motion.items())
+            ]
+
+            track_info = TRACK_NAMES.get(self.track_id) if self.track_id is not None else None
+            track_name = track_info[0] if track_info else (f"TRACK {self.track_id}" if self.track_id is not None else None)
+            track_long_name = track_info[1] if track_info else None
 
             hors_course = [
                 {
@@ -157,6 +362,15 @@ class TelemetryState:
                 "overtakes": list(self.overtakes),
                 "time_trial": list(self.time_trial),
                 "drivers": drivers,
+                "motion": cars_motion,
+                "track_id": self.track_id,
+                "track": track_name,
+                "track_long_name": track_long_name,
+                "track_length": self.track_length,
+                "total_laps": self.total_laps,
+                "track_points": list(self.track_points),
+                "track_complete": self.track_complete,
+                "player_car_index": self.player_car_index,
                 "listening": self.listening,
                 "error": self.error,
                 "packet_format": self.packet_format,
@@ -244,13 +458,21 @@ def handle_packet(data: bytes) -> None:
     header = HEADER.unpack_from(data)
     packet_format = header[0]
     packet_id = header[5]
+    player_car_index = header[10]
     expected_format = int(getattr(settings, "TELEMETRY_PACKET_FORMAT", PACKET_FORMAT_DEFAULT))
     if packet_format != expected_format:
         return
 
     STATE.note_packet(packet_format)
+    if player_car_index < MAX_CARS:
+        with STATE.lock:
+            STATE.player_car_index = player_car_index
 
-    if packet_id == PACKET_PARTICIPANTS:
+    if packet_id == PACKET_MOTION:
+        parse_motion(data)
+    elif packet_id == PACKET_SESSION:
+        parse_session(data)
+    elif packet_id == PACKET_PARTICIPANTS:
         parse_participants(data)
     elif packet_id == PACKET_LAP_DATA:
         parse_lap_data(data)
@@ -258,6 +480,60 @@ def handle_packet(data: bytes) -> None:
         handle_event(data)
     elif packet_id == PACKET_TIME_TRIAL:
         parse_time_trial(data)
+
+
+def parse_motion(data: bytes) -> None:
+    base = HEADER.size
+    available = (len(data) - base) // CAR_MOTION.size
+    new_motion: dict[int, CarMotion] = {}
+
+    for car_index in range(min(MAX_CARS, available)):
+        offset = base + car_index * CAR_MOTION.size
+        fields = CAR_MOTION.unpack_from(data, offset)
+        x, y, z = fields[0], fields[1], fields[2]
+        vx, vz = fields[3], fields[5]
+        yaw = fields[15]
+
+        if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+            continue
+        if x == 0.0 and y == 0.0 and z == 0.0:
+            continue
+
+        new_motion[car_index] = CarMotion(
+            x=x,
+            y=y,
+            z=z,
+            vx=vx if math.isfinite(vx) else 0.0,
+            vz=vz if math.isfinite(vz) else 0.0,
+            yaw=yaw if math.isfinite(yaw) else 0.0,
+        )
+
+    if not new_motion:
+        return
+
+    with STATE.lock:
+        STATE.motion.clear()
+        STATE.motion.update(new_motion)
+        STATE.record_track_sample_unlocked()
+
+
+def parse_session(data: bytes) -> None:
+    if len(data) < PACKET_SESSION_MIN_SIZE:
+        return
+
+    total_laps = data[SESSION_TOTAL_LAPS_OFFSET]
+    track_length = struct.unpack_from("<H", data, SESSION_TRACK_LENGTH_OFFSET)[0]
+    track_id = struct.unpack_from("<b", data, SESSION_TRACK_ID_OFFSET)[0]
+
+    with STATE.lock:
+        if track_id >= 0 and STATE.track_id is not None and track_id != STATE.track_id:
+            STATE._reset_track_trace_unlocked()
+        if track_id >= 0:
+            STATE.track_id = track_id
+        if track_length > 0:
+            STATE.track_length = track_length
+        if total_laps > 0:
+            STATE.total_laps = total_laps
 
 
 def parse_participants(data: bytes) -> None:
@@ -288,11 +564,20 @@ def parse_lap_data(data: bytes) -> None:
     available = (len(data) - base) // LAPDATA_SIZE
     new_positions: dict[int, int] = {}
     new_not_running: dict[int, int] = {}
+    new_lap_distances: dict[int, float] = {}
+    new_current_laps: dict[int, int] = {}
 
     for car_index in range(min(MAX_CARS, available)):
         lap_base = base + car_index * LAPDATA_SIZE
+        lap_distance = struct.unpack_from("<f", data, lap_base + LAPDATA_DISTANCE_OFFSET)[0]
         car_position = data[lap_base + LAPDATA_POSITION_OFFSET]
+        current_lap = data[lap_base + LAPDATA_CURRENT_LAP_OFFSET]
         result_status = data[lap_base + LAPDATA_RESULT_STATUS_OFFSET]
+
+        if math.isfinite(lap_distance):
+            new_lap_distances[car_index] = lap_distance
+        if current_lap > 0:
+            new_current_laps[car_index] = current_lap
 
         if result_status in NOT_RUNNING_STATUSES:
             new_not_running[car_index] = result_status
@@ -304,6 +589,10 @@ def parse_lap_data(data: bytes) -> None:
         STATE.positions.update(new_positions)
         STATE.not_running.clear()
         STATE.not_running.update(new_not_running)
+        STATE.lap_distances.clear()
+        STATE.lap_distances.update(new_lap_distances)
+        STATE.current_laps.clear()
+        STATE.current_laps.update(new_current_laps)
 
 
 def handle_event(data: bytes) -> None:

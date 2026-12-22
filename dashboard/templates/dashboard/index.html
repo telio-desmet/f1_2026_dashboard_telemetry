@@ -4,71 +4,189 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#0b0b0f">
-  <title>F1 2026 · Télémétrie</title>
+  <meta name="theme-color" content="#e10600">
+  <title>F1 2026 — Télémétrie</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Titillium+Web:wght@400;600;700;900&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{% static 'dashboard/style.css' %}">
 </head>
 <body>
-  <header class="f1-header">
-    <div class="f1-header__left">
-      <span class="f1-logo" aria-label="F1">F1</span>
-      <span class="f1-header__title">F1&nbsp;2026 <span class="f1-header__sub">TÉLÉMÉTRIE</span></span>
+  <div class="page-bg" aria-hidden="true">
+    <span class="page-bg__stripe page-bg__stripe--a"></span>
+    <span class="page-bg__stripe page-bg__stripe--b"></span>
+  </div>
+
+  <header class="masthead">
+    <div class="masthead__brand">
+      <div class="brand-mark" aria-label="Formula 1">
+        <span class="brand-mark__f1">F1</span>
+      </div>
+      <div class="brand-title">
+        <span class="brand-title__eyebrow">OFFICIAL TELEMETRY FEED</span>
+        <span class="brand-title__main">SAISON <span class="brand-title__accent">2026</span></span>
+      </div>
     </div>
-    <div class="f1-header__right">
-      <span class="chip chip--track" id="track">MONZA</span>
-      <span class="chip chip--format" id="format">2026</span>
-      <span class="live" id="live"><span class="live__dot"></span><span id="live-text">CONNEXION…</span></span>
+
+    <div class="masthead__center">
+      <div class="session-block">
+        <span class="session-block__label">CIRCUIT</span>
+        <span class="session-block__track" id="track">MONZA</span>
+        <span class="session-block__sub" id="track-sub">AUTODROMO NAZIONALE MONZA</span>
+      </div>
+    </div>
+
+    <div class="masthead__right">
+      <div class="masthead__meta">
+        <span class="meta-pill" id="format">2026</span>
+        <span class="meta-pill meta-pill--ghost">UDP <strong id="port">20777</strong></span>
+      </div>
+      <div class="live-badge" id="live" role="status" aria-live="polite">
+        <span class="live-badge__dot"></span>
+        <span class="live-badge__text" id="live-text">CONNEXION…</span>
+      </div>
     </div>
   </header>
 
-  <div class="statusbar" id="status">…</div>
+  <div class="ticker" id="statusbar">
+    <span class="ticker__tag">LIVE DATA</span>
+    <span class="ticker__msg" id="status">Initialisation…</span>
+    <span class="ticker__right">
+      <span class="ticker__stat">PAQUETS <strong id="pkt-count">0</strong></span>
+      <span class="ticker__stat">FORMAT <strong id="pkt-format">?</strong></span>
+      <span class="ticker__err" id="pkt-error"></span>
+    </span>
+  </div>
 
-  <main class="layout">
-    <section class="panel panel--timing">
+  <main class="workspace">
+    <section class="panel panel--tower">
       <div class="panel__head">
-        <h2>CLASSEMENT</h2>
-        <span class="panel__meta" id="lap-counter"></span>
-      </div>
-      <div class="timing">
-        <div class="timing__row timing__row--head" aria-hidden="true">
-          <span class="c-pos">POS</span>
-          <span class="c-team"></span>
-          <span class="c-driver">PILOTE</span>
-          <span class="c-num">N°</span>
-          <span class="c-team-name">ÉQUIPE</span>
-          <span class="c-status">STATUT</span>
+        <div class="panel__head-left">
+          <span class="panel__stripe" aria-hidden="true"></span>
+          <div class="panel__titles">
+            <span class="panel__eyebrow">LIVE TIMING</span>
+            <h2 class="panel__title">CLASSEMENT</h2>
+          </div>
         </div>
-        <ol class="timing__body" id="positions"></ol>
-        <p class="empty" id="positions-empty">En attente de données…</p>
+        <div class="panel__head-right">
+          <span class="panel__meta" id="lap-counter">EN ATTENTE</span>
+        </div>
+      </div>
+
+      <div class="tower">
+        <div class="tower__head" aria-hidden="true">
+          <span class="t-pos">POS</span>
+          <span class="t-team">ÉQUIPE</span>
+          <span class="t-driver">PILOTE</span>
+          <span class="t-name"></span>
+          <span class="t-num">N°</span>
+          <span class="t-status">STATUT</span>
+        </div>
+        <ol class="tower__body" id="positions"></ol>
+        <div class="empty-state" id="positions-empty">
+          <span class="empty-state__icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3v18h18"/><path d="M7 16l4-6 4 3 5-8"/></svg>
+          </span>
+          <span class="empty-state__title">En attente de télémétrie</span>
+          <span class="empty-state__hint">Lancez le simulateur ou le jeu F1 2026 pour alimenter le classement.</span>
+        </div>
       </div>
     </section>
 
-    <aside class="side">
+    <aside class="sidecol">
+      <section class="panel panel--map">
+        <div class="panel__head panel__head--compact">
+          <div class="panel__head-left">
+            <span class="panel__stripe panel__stripe--cyan" aria-hidden="true"></span>
+            <div class="panel__titles">
+              <span class="panel__eyebrow">LIVE GPS</span>
+              <h2 class="panel__title">MINIMAP</h2>
+            </div>
+          </div>
+          <div class="map-controls">
+            <button type="button" class="map-toggle is-active" id="minimap-labels-toggle" aria-pressed="true" title="Afficher ou masquer les trigrammes pilotes">
+              <span>LABELS</span>
+            </button>
+            <span class="panel__meta" id="minimap-status">EN ATTENTE</span>
+          </div>
+        </div>
+        <div class="minimap-wrap">
+          <canvas id="minimap" class="minimap-canvas" aria-label="Carte en direct du circuit avec la position des pilotes"></canvas>
+          <div class="empty-state empty-state--map" id="minimap-empty">
+            <span class="empty-state__icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M5 17c-1.5-2-1.5-7 2-9s8-2 10 1 2 6-1 8-6 1-8-1"/></svg>
+            </span>
+            <span class="empty-state__title">En attente des positions</span>
+            <span class="empty-state__hint">Paquets UDP Motion (id 0) requis pour afficher les pilotes en direct.</span>
+          </div>
+        </div>
+        <div class="minimap-foot">
+          <span class="minimap-foot__item" id="minimap-track-meta">CIRCUIT —</span>
+          <span class="minimap-foot__item minimap-foot__item--muted" id="minimap-count">0 VOITURE</span>
+        </div>
+      </section>
+
       <section class="panel">
-        <div class="panel__head"><h2>DÉPASSEMENTS</h2></div>
+        <div class="panel__head panel__head--compact">
+          <div class="panel__head-left">
+            <span class="panel__stripe" aria-hidden="true"></span>
+            <div class="panel__titles">
+              <span class="panel__eyebrow">RACE CONTROL</span>
+              <h2 class="panel__title">DÉPASSEMENTS</h2>
+            </div>
+          </div>
+          <span class="panel__count" id="overtakes-count">0</span>
+        </div>
         <ul class="feed" id="overtakes"></ul>
-        <p class="empty" id="overtakes-empty">Aucun dépassement</p>
+        <div class="empty-state empty-state--small" id="overtakes-empty">
+          <span class="empty-state__title">Aucun dépassement</span>
+        </div>
       </section>
 
       <section class="panel">
-        <div class="panel__head"><h2>HORS COURSE</h2></div>
+        <div class="panel__head panel__head--compact">
+          <div class="panel__head-left">
+            <span class="panel__stripe panel__stripe--amber" aria-hidden="true"></span>
+            <div class="panel__titles">
+              <span class="panel__eyebrow">RACE CONTROL</span>
+              <h2 class="panel__title">HORS COURSE</h2>
+            </div>
+          </div>
+          <span class="panel__count" id="not-running-count">0</span>
+        </div>
         <ul class="feed" id="not-running"></ul>
-        <p class="empty" id="not-running-empty">Personne</p>
+        <div class="empty-state empty-state--small" id="not-running-empty">
+          <span class="empty-state__title">Tous les pilotes en piste</span>
+        </div>
       </section>
 
       <section class="panel">
-        <div class="panel__head"><h2>TIME TRIAL</h2></div>
-        <ul class="feed" id="time-trial"></ul>
-        <p class="empty" id="time-trial-empty">—</p>
+        <div class="panel__head panel__head--compact">
+          <div class="panel__head-left">
+            <span class="panel__stripe panel__stripe--purple" aria-hidden="true"></span>
+            <div class="panel__titles">
+              <span class="panel__eyebrow">TIME TRIAL</span>
+              <h2 class="panel__title">CHRONOS</h2>
+            </div>
+          </div>
+        </div>
+        <ul class="feed feed--tt" id="time-trial"></ul>
+        <div class="empty-state empty-state--small" id="time-trial-empty">
+          <span class="empty-state__title">Aucun chrono</span>
+        </div>
       </section>
     </aside>
   </main>
 
-  <footer class="f1-footer">
-    <span>Télémétrie UDP · port <strong id="port">20777</strong></span>
-    <span>Format paquet <strong id="pkt-format">?</strong></span>
-    <span>Paquets reçus <strong id="pkt-count">0</strong></span>
-    <span id="pkt-error" class="f1-footer__error"></span>
+  <footer class="footer">
+    <div class="footer__left">
+      <span class="footer__brand"><span class="footer__f1">F1</span> 2026 DASHBOARD TÉLÉMÉTRIE</span>
+    </div>
+    <div class="footer__right">
+      <span class="footer__item">SOURCE <strong>UDP</strong></span>
+      <span class="footer__item">PORT <strong id="port-footer">20777</strong></span>
+      <span class="footer__item footer__item--muted">Données simulées / jeu F1 2026</span>
+    </div>
   </footer>
 
   <script src="{% static 'dashboard/dashboard.js' %}" defer></script>

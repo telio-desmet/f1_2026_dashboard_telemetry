@@ -28,7 +28,8 @@ Utilisation :
     python main.py                       # OU : python manage.py runserver
 
     # Terminal 2 : le simulateur (PC peu puissant, aucun jeu nécessaire)
-    python simulate_monza.py             # course de 3 tours, 1 s/tour
+    python simulate_monza.py             # course de 3 tours, progression progressive (rythme lisible)
+    python simulate_monza.py --delay 0.8 --step-delay 0.3  # rythme un peu plus rapide
     python simulate_monza.py --fast      # sans pause, instantané
     python simulate_monza.py --laps 53   # course Monza complète (53 tours)
     python simulate_monza.py --no-udp    # ne rien envoyer, juste afficher
@@ -87,7 +88,9 @@ SESSION_UID = 0xF1_2026_11  # constant pour cette session
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 20777
 DEFAULT_LAPS = 3  # le scénario se joue sur 3 tours
-DEFAULT_DELAY = 1.0  # secondes entre deux tours
+DEFAULT_DELAY = 1.5  # secondes entre deux tours
+DEFAULT_STEP_DELAY = 0.7  # secondes entre deux mises à jour pendant un tour
+DEFAULT_STEPS_PER_LAP = 4  # sous-étapes par tour (mouvement progressif, non instantané)
 
 
 @dataclass(frozen=True)
@@ -209,6 +212,33 @@ def overtakes(prev: list[int], curr: list[int]) -> list[tuple[int, int]]:
     return events
 
 
+def interpolated_order(prev: list[int], curr: list[int], progress: float) -> list[int]:
+    """Ordre intermédiaire entre `prev` et `curr`.
+
+    `progress` = 0.0 -> ordre de départ, 1.0 -> ordre d'arrivée.
+    Les positions intermédiaires sont arrondies : les voitures se déplacent
+    progressivement au lieu de "sauter" d'un coup à la fin du tour.
+    """
+    if progress <= 0:
+        return list(prev)
+    if progress >= 1:
+        return list(curr)
+
+    prev_pos = {car: p for p, car in enumerate(prev)}
+    curr_pos = {car: p for p, car in enumerate(curr)}
+
+    # Position cible pour chaque voiture, arrondie au plus proche.
+    positions: dict[int, int] = {}
+    for car in curr:
+        target = round(prev_pos[car] + (curr_pos[car] - prev_pos[car]) * progress)
+        # évite les collisions en cas d'arrondi identique
+        while any(p == target for p in positions.values()):
+            target += 1
+        positions[car] = target
+
+    return sorted(curr, key=lambda car: positions[car])
+
+
 def check_scenario() -> None:
     """Vérifie les invariants du scénario (appelé toujours + mode --check)."""
     assert N_CARS >= 4, "il faut au moins 4 voitures"
@@ -327,6 +357,8 @@ def run(
     port: int,
     total_laps: int,
     delay: float,
+    step_delay: float,
+    steps_per_lap: int,
     send_udp: bool,
     send_end: bool,
     quiet: bool,
@@ -401,10 +433,41 @@ def run(
                 f"{DRIVERS[overtaking].name} dépasse {DRIVERS[overtaken].name}"
             )
 
-        session_time += MONZA_LAP_TIME_MS / 1000.0
+        lap_session_time = session_time
         current_lap = lap if finished else lap + 1
-        send(build_lap_data(order, current_lap=current_lap, session_time=session_time, frame=frame, finished=finished))
+
+        # Mises à jour progressives pendant le tour : la position évolue
+        # petit à petit au lieu de changer brutalement ("non instantané").
+        steps = max(1, steps_per_lap) if step_delay > 0 else 1
+        for step in range(1, steps + 1):
+            progress = step / steps
+            if step_delay > 0 and step < steps:
+                lap_session_time += (MONZA_LAP_TIME_MS / 1000.0) * (1.0 / steps)
+            else:
+                lap_session_time = session_time + MONZA_LAP_TIME_MS / 1000.0
+
+            if step < steps:
+                snapshot = interpolated_order(prev, order, progress)
+                send(build_lap_data(
+                    snapshot,
+                    current_lap=current_lap,
+                    session_time=lap_session_time,
+                    frame=frame,
+                    finished=False,
+                ))
+                frame += 1
+                if step_delay > 0:
+                    time.sleep(step_delay)
+
+        send(build_lap_data(
+            order,
+            current_lap=current_lap,
+            session_time=session_time + MONZA_LAP_TIME_MS / 1000.0,
+            frame=frame,
+            finished=finished,
+        ))
         frame += 1
+        session_time += MONZA_LAP_TIME_MS / 1000.0
 
         say(f"Tour {lap}   : {order_text(order)}")
         say(f"  -> {top3_text(order)}")
@@ -435,7 +498,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--laps", type=int, default=DEFAULT_LAPS,
                         help=f"nombre de tours (défaut {DEFAULT_LAPS} ; {MONZA_RACE_LAPS} pour un GP Monza complet ; min {SCENARIO_LAPS})")
     parser.add_argument("--delay", type=float, default=DEFAULT_DELAY, help=f"secondes entre deux tours (défaut {DEFAULT_DELAY})")
-    parser.add_argument("--fast", action="store_true", help="aucune pause entre les tours (équivaut à --delay 0)")
+    parser.add_argument("--step-delay", type=float, default=DEFAULT_STEP_DELAY,
+                        help=f"secondes entre deux mises à jour pendant un tour (défaut {DEFAULT_STEP_DELAY}; 0 = ancien comportement)")
+    parser.add_argument("--steps-per-lap", type=int, default=DEFAULT_STEPS_PER_LAP,
+                        help=f"sous-étapes de position par tour (défaut {DEFAULT_STEPS_PER_LAP})")
+    parser.add_argument("--fast", action="store_true", help="aucune pause, tout instantané (équivaut à --delay 0 --step-delay 0)")
     parser.add_argument("--no-udp", action="store_true", help="ne rien envoyer en UDP, affichage seulement")
     parser.add_argument("--send-end", action="store_true",
                         help="émettre l'événement SEND en fin (le parseur du projet remet alors son état à zéro)")
@@ -453,12 +520,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  Voitures  : {N_CARS} | format UDP {PACKET_FORMAT} | port {args.port}")
         return 0
 
-    delay = 0.0 if args.fast else max(0.0, args.delay)
+    if args.fast:
+        delay = 0.0
+        step_delay = 0.0
+    else:
+        delay = max(0.0, args.delay)
+        step_delay = max(0.0, args.step_delay)
     run(
         host=args.host,
         port=args.port,
         total_laps=args.laps,
         delay=delay,
+        step_delay=step_delay,
+        steps_per_lap=max(1, args.steps_per_lap),
         send_udp=not args.no_udp,
         send_end=args.send_end,
         quiet=args.quiet,

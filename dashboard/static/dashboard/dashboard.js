@@ -1,5 +1,5 @@
-/* F1 2026 — rendu timing tower.
-   Lit /api/state (structure inchangée) et rend une UI façon boîtier F1.
+/* F1 2026 — rendu dashboard télémétrie.
+   Lit /api/state et rend une interface style broadcast F1.
    Aucune dépendance, léger pour PC peu puissant. */
 
 const els = {
@@ -8,8 +8,10 @@ const els = {
   positionsEmpty: document.querySelector("#positions-empty"),
   overtakes: document.querySelector("#overtakes"),
   overtakesEmpty: document.querySelector("#overtakes-empty"),
+  overtakesCount: document.querySelector("#overtakes-count"),
   notRunning: document.querySelector("#not-running"),
   notRunningEmpty: document.querySelector("#not-running-empty"),
+  notRunningCount: document.querySelector("#not-running-count"),
   timeTrial: document.querySelector("#time-trial"),
   timeTrialEmpty: document.querySelector("#time-trial-empty"),
   live: document.querySelector("#live"),
@@ -17,48 +19,35 @@ const els = {
   track: document.querySelector("#track"),
   format: document.querySelector("#format"),
   port: document.querySelector("#port"),
+  portFooter: document.querySelector("#port-footer"),
   pktFormat: document.querySelector("#pkt-format"),
   pktCount: document.querySelector("#pkt-count"),
   pktError: document.querySelector("#pkt-error"),
   lapCounter: document.querySelector("#lap-counter"),
 };
 
-/* ---------- Données équipes / pilotes F1 2026 (repli visuel) ----------
-   Le flux UDP F1 n'envoie qu'un teamId ; on mappe ici nom + couleur.
-   Inconnu => couleur neutre. Clés = nom de famille (minuscules). */
-
+/* ---------- Données équipes / pilotes F1 2026 (repli visuel) ---------- */
 const TEAMS = {
-  // McLaren
   norris: { team: "McLaren", color: "#FF8000" },
   piastri: { team: "McLaren", color: "#FF8000" },
-  // Ferrari
   leclerc: { team: "Ferrari", color: "#E8002D" },
   hamilton: { team: "Ferrari", color: "#E8002D" },
-  // Red Bull Racing
   verstappen: { team: "Red Bull Racing", color: "#3671C6" },
   hadjar: { team: "Red Bull Racing", color: "#3671C6" },
-  // Mercedes
   russell: { team: "Mercedes", color: "#27F4D2" },
   antonelli: { team: "Mercedes", color: "#27F4D2" },
-  // Aston Martin
   alonso: { team: "Aston Martin", color: "#229971" },
   stroll: { team: "Aston Martin", color: "#229971" },
-  // Alpine
   gasly: { team: "Alpine", color: "#0093CC" },
   colapinto: { team: "Alpine", color: "#0093CC" },
-  // Williams
   albon: { team: "Williams", color: "#64C4FF" },
   sainz: { team: "Williams", color: "#64C4FF" },
-  // Haas
   bearman: { team: "Haas F1 Team", color: "#B6BABD" },
   ocon: { team: "Haas F1 Team", color: "#B6BABD" },
-  // Audi (ex-Sauber)
   hulkenberg: { team: "Audi", color: "#BB0A30" },
   bortoleto: { team: "Audi", color: "#BB0A30" },
-  // Racing Bulls
   lawson: { team: "Racing Bulls", color: "#6692FF" },
   lindblad: { team: "Racing Bulls", color: "#6692FF" },
-  // Cadillac
   bottas: { team: "Cadillac", color: "#9C9C9C" },
   perez: { team: "Cadillac", color: "#9C9C9C" },
 };
@@ -82,16 +71,23 @@ function driverInfo(p) {
   const key = surname(p.name || p.label || "");
   const team = TEAMS[key] || { team: p.team || "—", color: "#888888" };
   const code = DRIVER_CODE[key] || key.slice(0, 3).toUpperCase() || "???";
-  return { code, team: p.team || team.team, color: p.team_color || team.color };
+  return { code, team: p.team || team.team, color: p.team_color || team.color, key };
+}
+
+function formatName(name) {
+  if (!name) return "—";
+  const parts = String(name).trim().split(/\s+/);
+  if (parts.length === 1) return parts[0];
+  const last = parts.pop();
+  return parts.join(" ") + " " + last.toUpperCase();
 }
 
 /* ---------- Helpers DOM ---------- */
-
 function empty(el) { while (el.firstChild) el.removeChild(el.firstChild); }
 
 function setEmpty(feedEl, emptyEl, hasItems) {
-  emptyEl.hidden = hasItems;
-  feedEl.hidden = !hasItems;
+  if (emptyEl) emptyEl.hidden = hasItems;
+  if (feedEl) feedEl.hidden = !hasItems;
 }
 
 function el(tag, cls, text) {
@@ -101,89 +97,135 @@ function el(tag, cls, text) {
   return node;
 }
 
-/* ---------- Rendu ---------- */
+function makeStatusPill(text, variant) {
+  const pill = el("span", "status-pill" + (variant ? " status-pill--" + variant : ""));
+  pill.appendChild(el("span", null, text));
+  return pill;
+}
 
+/* ---------- Rendu ---------- */
 function renderPositions(positions) {
   empty(els.positions);
+
   for (const p of positions) {
     const info = driverInfo(p);
     const li = document.createElement("li");
-
-    const row = el("div", "timing__row timing__row--data");
+    const row = el("div", "tower-row");
     row.style.setProperty("--team-color", info.color);
 
     // POS
-    const posCls = "pos" + (p.position === 1 ? " pos--1" : p.position === 2 ? " pos--2" : p.position === 3 ? " pos--3" : "");
-    const pos = el("span", "c-pos " + posCls, "P" + p.position);
+    const posCell = el("div", "t-pos");
+    const posBadge = el("div", "pos-badge" + (p.position <= 3 ? " pos-badge--" + p.position : ""));
+    posBadge.appendChild(el("span", null, String(p.position)));
+    posCell.appendChild(posBadge);
 
-    // barre équipe
-    const barCell = el("span", "c-team");
-    barCell.appendChild(el("span", "team-bar"));
+    // TEAM swatch + short name
+    const teamCell = el("div", "t-team team-swatch");
+    teamCell.appendChild(el("span", "team-swatch__bar"));
+    teamCell.appendChild(el("span", "team-swatch__name", info.team));
 
-    // pilote
-    const driverCell = el("span", "c-driver driver");
-    const code = el("span", "driver__code", info.code);
-    const name = el("span", "driver__name", p.name || p.label || "?");
-    driverCell.append(code, name);
+    // DRIVER code
+    const codeCell = el("div", "t-driver");
+    codeCell.appendChild(el("span", "driver-code", info.code));
 
-    // numéro
-    const num = el("span", "c-num num", p.number != null ? String(p.number) : "–");
+    // NAME
+    const nameCell = el("div", "t-name");
+    nameCell.appendChild(el("span", "driver-name", formatName(p.name || p.label || "—")));
 
-    // équipe
-    const teamCell = el("span", "c-team-name team-name", info.team);
+    // NUMBER
+    const numCell = el("div", "t-num");
+    numCell.appendChild(el("span", "car-num", p.number != null ? String(p.number) : "—"));
 
-    // statut
-    const statusCell = el("span", "c-status");
-    const status = el("span", "status", "EN PISTE");
-    statusCell.appendChild(status);
+    // STATUS
+    const statusCell = el("div", "t-status");
+    statusCell.appendChild(makeStatusPill("EN PISTE", null));
 
-    row.append(pos, barCell, driverCell, num, teamCell, statusCell);
+    row.append(posCell, teamCell, codeCell, nameCell, numCell, statusCell);
     li.appendChild(row);
     els.positions.appendChild(li);
   }
+
   setEmpty(els.positions, els.positionsEmpty, positions.length > 0);
 }
 
 function renderOvertakes(overtakes) {
   empty(els.overtakes);
+
   for (const o of overtakes) {
-    const li = el("li", "ovtk");
-    const w1 = el("span", "who", o.overtaking_name || o.overtaking_label || "?");
-    const arrow = el("span", "arrow", "▸");
-    const w2 = el("span", "who", o.overtaken_name || o.overtaken_label || "?");
-    const t1 = el("span", "pos-tag", o.overtaking_after_text || "");
-    const t2 = el("span", "pos-tag", o.overtaken_after_text || "");
-    li.append(w1, t1, arrow, w2, t2);
+    const li = el("li", "feed-item");
+    const wrap = el("div", "ovt");
+    const main = el("div", "ovt__main");
+
+    main.appendChild(el("span", "ovt__tag", "OVERTAKE"));
+
+    const line = el("div", "ovt__line");
+    line.appendChild(el("span", "ovt__driver ovt__driver--passer", o.overtaking_name || o.overtaking_label || "?"));
+    line.appendChild(el("span", "ovt__arrow", "►"));
+    line.appendChild(el("span", "ovt__driver ovt__driver--passed", o.overtaken_name || o.overtaken_label || "?"));
+    main.appendChild(line);
+
+    const meta = el("div", "ovt__meta");
+    const before = o.overtaking_before_text || "?";
+    const after = o.overtaking_after_text || "?";
+    meta.textContent = `${o.overtaking_label || "?"} ${before} → ${after}`;
+    main.appendChild(meta);
+
+    const pos = el("div", "ovt__pos");
+    pos.appendChild(el("span", null, o.overtaking_after_text || "P?"));
+
+    wrap.append(main, pos);
+    li.appendChild(wrap);
     els.overtakes.appendChild(li);
   }
+
+  if (els.overtakesCount) els.overtakesCount.textContent = String(overtakes.length);
   setEmpty(els.overtakes, els.overtakesEmpty, overtakes.length > 0);
 }
 
 function renderNotRunning(horsCourse) {
   empty(els.notRunning);
+
   for (const p of horsCourse) {
-    const li = document.createElement("li");
-    const label = el("span", "who", p.label || p.name || "?");
+    const li = el("li", "feed-item feed-item--out");
+    const row = el("div", "out-row");
+
+    const left = el("div");
+    left.appendChild(el("span", "out-row__name", p.name || p.label || "?"));
     const statusName = (p.status_name || "DNF").toUpperCase();
-    const st = el("span", "status status--" + statusName.toLowerCase().replace(/\s+/g, "-"), statusName);
-    st.style.marginLeft = "8px";
-    li.append(label, st);
+    left.appendChild(el("span", "out-row__sub", `#${p.number ?? "?"} · ${p.label || ""}`));
+    row.appendChild(left);
+
+    row.appendChild(makeStatusPill(statusName, "out"));
+    li.appendChild(row);
     els.notRunning.appendChild(li);
   }
+
+  if (els.notRunningCount) els.notRunningCount.textContent = String(horsCourse.length);
   setEmpty(els.notRunning, els.notRunningEmpty, horsCourse.length > 0);
 }
 
 function renderTimeTrial(timeTrial) {
   empty(els.timeTrial);
+
   for (const t of timeTrial) {
-    const text = t.message || `TT ${t.label ?? ""} ${t.driver_label ?? ""} ${t.time ?? "-"}`.trim();
-    els.timeTrial.appendChild(el("li", null, text));
+    const li = el("li", "feed-item feed-item--tt");
+    const row = el("div", "tt-row");
+    const left = el("div");
+    left.appendChild(el("span", "tt-row__label", t.label || "TIME TRIAL"));
+    left.appendChild(el("span", "tt-row__driver", t.driver_label && t.driver_label !== "-" ? t.driver_label : "—"));
+    row.appendChild(left);
+
+    const time = el("span", "tt-row__time" + (t.valid ? "" : " is-empty"), t.time || "—");
+    row.appendChild(time);
+
+    li.appendChild(row);
+    els.timeTrial.appendChild(li);
   }
+
   setEmpty(els.timeTrial, els.timeTrialEmpty, timeTrial.length > 0);
 }
 
 /* ---------- Rafraîchissement ---------- */
-
 async function refresh() {
   try {
     const res = await fetch("/api/state", { cache: "no-store" });
@@ -191,24 +233,35 @@ async function refresh() {
 
     const listening = !!state.listening;
     els.live.classList.toggle("is-off", !listening);
-    els.liveText.textContent = listening ? "LIVE" : "HORS-LIGNE";
+    els.liveText.textContent = listening ? "EN DIRECT" : "HORS LIGNE";
 
-    els.format.textContent = `F1 ${state.packet_format ?? "2026"}`;
-    els.pktFormat.textContent = state.packet_format ?? "?";
-    els.pktCount.textContent = state.packets_received ?? 0;
-    els.pktError.textContent = state.error ? ` | ${state.error}` : "";
-    els.status.innerHTML = "";
-    const msg = listening
-      ? `écoute UDP · port ${els.port.textContent} · format ${state.packet_format ?? "?"} · paquets ${state.packets_received ?? 0}`
-      : `pas d'écoute UDP · port ${els.port.textContent}`;
-    els.status.appendChild(document.createTextNode(msg));
-    if (state.error) {
-      els.status.appendChild(document.createTextNode(" · "));
-      els.status.appendChild(el("span", "err", state.error));
+    const trackName = (state.track || "MONZA").toUpperCase();
+    if (els.track) els.track.textContent = trackName;
+
+    const fmt = `F1 ${state.packet_format ?? "2026"}`;
+    if (els.format) els.format.textContent = fmt;
+    if (els.pktFormat) els.pktFormat.textContent = state.packet_format ?? "?";
+    if (els.pktCount) els.pktCount.textContent = state.packets_received ?? 0;
+    if (els.portFooter && els.port) els.portFooter.textContent = els.port.textContent;
+
+    if (els.pktError) els.pktError.textContent = state.error ? ` · ${state.error}` : "";
+
+    if (els.status) {
+      empty(els.status);
+      const msg = listening
+        ? `Réception UDP active sur le port ${els.port ? els.port.textContent : "20777"} · format ${state.packet_format ?? "?"} · ${state.packets_received ?? 0} paquets`
+        : `En attente de flux UDP sur le port ${els.port ? els.port.textContent : "20777"}`;
+      els.status.appendChild(document.createTextNode(msg));
+      if (state.error) {
+        els.status.appendChild(document.createTextNode(" · "));
+        els.status.appendChild(el("span", "err", state.error));
+      }
     }
 
     const count = (state.positions || []).length;
-    els.lapCounter.textContent = count ? `${count} voitures en piste` : "";
+    if (els.lapCounter) {
+      els.lapCounter.textContent = count ? `${count} VOITURE${count > 1 ? "S" : ""} EN PISTE` : "EN ATTENTE";
+    }
 
     renderPositions(state.positions || []);
     renderOvertakes(state.overtakes || []);
@@ -217,7 +270,7 @@ async function refresh() {
   } catch (err) {
     els.live.classList.add("is-off");
     els.liveText.textContent = "ERREUR";
-    els.status.textContent = `erreur: ${err}`;
+    if (els.status) els.status.textContent = `Erreur de connexion à l’API : ${err}`;
   }
 }
 
