@@ -39,6 +39,7 @@ Utilisation :
 from __future__ import annotations
 
 import argparse
+import math
 import socket
 import struct
 import sys
@@ -51,10 +52,15 @@ PACKET_FORMAT = 2026  # UDP Format F1 2026 / F1 25 + 2026 Season Pack
 
 HEADER = struct.Struct("<HBBBBBQfIIBB")  # 29 octets
 
+PACKET_MOTION = 0
 PACKET_SESSION = 1
 PACKET_LAP_DATA = 2
 PACKET_EVENT = 3
 PACKET_PARTICIPANTS = 4
+
+# CarMotionData, F1 2026 (24 voitures max, G-forces en int16 -> 54 octets/voiture)
+CAR_MOTION = struct.Struct("<ffffffhhhhhhhhhfff")  # 54 octets
+MAX_CARS_MOTION = 24
 
 EVENT_SESSION_STARTED = b"SSTA"
 EVENT_SESSION_ENDED = b"SEND"
@@ -88,9 +94,9 @@ SESSION_UID = 0xF1_2026_11  # constant pour cette session
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 20777
 DEFAULT_LAPS = 3  # le scénario se joue sur 3 tours
-DEFAULT_DELAY = 1.5  # secondes entre deux tours
-DEFAULT_STEP_DELAY = 0.7  # secondes entre deux mises à jour pendant un tour
-DEFAULT_STEPS_PER_LAP = 4  # sous-étapes par tour (mouvement progressif, non instantané)
+DEFAULT_DELAY = 0.25  # secondes entre deux tours
+DEFAULT_STEP_DELAY = 0.08  # secondes entre deux mises à jour pendant un tour
+DEFAULT_STEPS_PER_LAP = 64  # sous-étapes par tour (tracé Monza fluide)
 
 
 @dataclass(frozen=True)
@@ -137,6 +143,114 @@ CAR_GASLY = 2
 CAR_PIASTRI = 3
 
 TEAM_IDS = {team: i for i, team in enumerate(sorted({d.team for d in DRIVERS}))}
+
+# --- Géométrie du circuit de Monza (Autodromo Nazionale Monza) ---
+# Coordonnées normalisées (X = Est/Ouest, Z = Nord/Sud, ligne droite principale à gauche montant vers le nord)
+_MONZA_RAW_WAYPOINTS: list[tuple[float, float]] = [
+    # Ligne droite de départ/arrivée (sens inverse horaire -> sens réel horaire)
+    (-350.0, 260.0),
+    (-350.0, 40.0),
+    (-350.0, -210.0),
+    (-350.0, -450.0),
+    # Variante del Rettifilo (chicane droite-gauche)
+    (-335.0, -520.0),
+    (-290.0, -515.0),
+    (-275.0, -565.0),
+    (-215.0, -580.0),
+    # Curva Grande (grande courbe rapide à droite)
+    (-90.0, -575.0),
+    (55.0, -520.0),
+    (175.0, -430.0),
+    (265.0, -310.0),
+    # Variante della Roggia
+    (295.0, -235.0),
+    (270.0, -185.0),
+    (325.0, -140.0),
+    # Curva di Lesmo 1 & 2
+    (425.0, -110.0),
+    (470.0, -40.0),
+    (455.0, 55.0),
+    (395.0, 120.0),
+    # Curva del Serraglio (ligne droite vers Ascari)
+    (260.0, 165.0),
+    (120.0, 210.0),
+    (15.0, 255.0),
+    # Variante Ascari
+    (-40.0, 225.0),
+    (-80.0, 295.0),
+    (-145.0, 335.0),
+    # Ligne droite de retour vers la Parabolica
+    (-150.0, 480.0),
+    (-155.0, 630.0),
+    # Curva Alboreto (Parabolica)
+    (-175.0, 725.0),
+    (-245.0, 765.0),
+    (-320.0, 735.0),
+    (-355.0, 650.0),
+    (-355.0, 460.0),
+]
+
+
+def _build_monza_loop(samples: int = 240) -> list[tuple[float, float]]:
+    """Lisse (Chaikin) et ré-échantillonne Monza à pas constant, mis à l'échelle TRACK_LENGTH_M."""
+    pts = list(_MONZA_RAW_WAYPOINTS)
+    # 2 passes de lissage de Chaikin (courbe fermée)
+    for _ in range(2):
+        nxt: list[tuple[float, float]] = []
+        n = len(pts)
+        for i in range(n):
+            x0, z0 = pts[i]
+            x1, z1 = pts[(i + 1) % n]
+            nxt.append((0.75 * x0 + 0.25 * x1, 0.75 * z0 + 0.25 * z1))
+            nxt.append((0.25 * x0 + 0.75 * x1, 0.25 * z0 + 0.75 * z1))
+        pts = nxt
+
+    cum = [0.0]
+    n = len(pts)
+    for i in range(n):
+        x0, z0 = pts[i]
+        x1, z1 = pts[(i + 1) % n]
+        cum.append(cum[-1] + math.hypot(x1 - x0, z1 - z0))
+
+    raw_len = cum[-1]
+    scale = TRACK_LENGTH_M / raw_len
+    sampled: list[tuple[float, float]] = []
+    seg = 0
+    for k in range(samples):
+        target = (k / samples) * raw_len
+        while seg + 1 < n and cum[seg + 1] < target:
+            seg += 1
+        d0, d1 = cum[seg], cum[seg + 1]
+        t = (target - d0) / (d1 - d0) if d1 > d0 else 0.0
+        x0, z0 = pts[seg]
+        x1, z1 = pts[(seg + 1) % n]
+        sampled.append(((x0 + (x1 - x0) * t) * scale, (z0 + (z1 - z0) * t) * scale))
+    return sampled
+
+
+MONZA_LOOP: list[tuple[float, float]] = _build_monza_loop()
+
+
+def monza_pose(lap_distance: float) -> tuple[float, float, float, float, float]:
+    """Retourne (x, z, yaw, dir_x, dir_z) à `lap_distance` mètres sur un tour de Monza."""
+    n = len(MONZA_LOOP)
+    frac = (lap_distance % TRACK_LENGTH_M) / TRACK_LENGTH_M
+    pos = frac * n
+    i0 = int(pos) % n
+    i1 = (i0 + 1) % n
+    t = pos - int(pos)
+    x0, z0 = MONZA_LOOP[i0]
+    x1, z1 = MONZA_LOOP[i1]
+    x = x0 + (x1 - x0) * t
+    z = z0 + (z1 - z0) * t
+    dx = x1 - x0
+    dz = z1 - z0
+    norm = math.hypot(dx, dz) or 1.0
+    dir_x = dx / norm
+    dir_z = dz / norm
+    yaw = math.atan2(dir_x, dir_z)
+    return x, z, yaw, dir_x, dir_z
+
 
 # --- Construction du scénario déterministe ---
 
@@ -306,16 +420,62 @@ def build_participants(session_time: float, frame: int) -> bytes:
     return build_header(PACKET_PARTICIPANTS, session_time, frame) + bytes(body)
 
 
-def build_session(session_time: float, frame: int) -> bytes:
-    """Paquet Session minimal (id 1). Le parseur du projet l'ignore, mais on
-    le fournit pour rester fidèle au flux du jeu. Circuit Monza = id 11."""
+def build_session(session_time: float, frame: int, total_laps: int = MONZA_RACE_LAPS) -> bytes:
+    """Paquet Session minimal (id 1) aux offsets officiels F1 2026. Circuit Monza = id 11."""
     body = bytearray(64)
-    struct.pack_into("<B", body, 0, 15)               # m_sessionType (Race)
-    struct.pack_into("<b", body, 1, TRACK_ID_MONZA)   # m_trackId
-    struct.pack_into("<H", body, 2, TRACK_LENGTH_M)   # m_trackLength
-    name = TRACK_LONG_NAME.encode("utf-8")[:31]
-    body[8:8 + len(name)] = name
+    struct.pack_into("<B", body, 0, 0)                      # m_weather (Clear)
+    struct.pack_into("<b", body, 1, 34)                     # m_trackTemperature
+    struct.pack_into("<b", body, 2, 24)                     # m_airTemperature
+    struct.pack_into("<B", body, 3, total_laps & 0xFF)      # m_totalLaps
+    struct.pack_into("<H", body, 4, TRACK_LENGTH_M)         # m_trackLength (abs 33-34)
+    struct.pack_into("<B", body, 6, 15)                     # m_sessionType Race (abs 35)
+    struct.pack_into("<b", body, 7, TRACK_ID_MONZA)         # m_trackId Monza (abs 36)
     return build_header(PACKET_SESSION, session_time, frame) + bytes(body)
+
+
+def _car_lap_distance(order: list[int], car_index: int, leader_progress: float) -> float:
+    """Distance sur le tour (m) d'une voiture selon sa position dans `order`."""
+    pos_idx = order.index(car_index)
+    # Peloton réaliste étalé sur ~28 % du tour (légèrement plus serré en tête)
+    gap_m = pos_idx * 68.0
+    return (leader_progress * TRACK_LENGTH_M - gap_m) % TRACK_LENGTH_M
+
+
+def build_motion(
+    order: list[int],
+    leader_progress: float,
+    session_time: float,
+    frame: int,
+) -> bytes:
+    """Paquet Motion (id 0, 24 × 54 octets = 1 325 octets) sur le tracé de Monza."""
+    body = bytearray()
+    speed_mps = TRACK_LENGTH_M / (MONZA_LAP_TIME_MS / 1000.0)
+    for idx in range(MAX_CARS_MOTION):
+        if idx < N_CARS:
+            lap_dist = _car_lap_distance(order, idx, leader_progress)
+            x, z, yaw, dir_x, dir_z = monza_pose(lap_dist)
+            # Léger décalage latéral pour les voitures proches afin d'éviter la superposition
+            rank = order.index(idx)
+            lateral = ((rank % 2) * 2 - 1) * 4.5
+            x += -dir_z * lateral
+            z += dir_x * lateral
+            vx = dir_x * speed_mps
+            vz = dir_z * speed_mps
+            fwd_x = int(max(-32767, min(32767, round(dir_x * 32767))))
+            fwd_z = int(max(-32767, min(32767, round(dir_z * 32767))))
+            right_x = int(max(-32767, min(32767, round(-dir_z * 32767))))
+            right_z = int(max(-32767, min(32767, round(dir_x * 32767))))
+            body += CAR_MOTION.pack(
+                x, 0.5, z,
+                vx, 0.0, vz,
+                fwd_x, 0, fwd_z,
+                right_x, 0, right_z,
+                0, 0, 0,
+                yaw, 0.0, 0.0,
+            )
+        else:
+            body += bytes(CAR_MOTION.size)
+    return build_header(PACKET_MOTION, session_time, frame) + bytes(body)
 
 
 def _lap_time_ms(car_index: int, lap: int) -> int:
@@ -329,16 +489,19 @@ def build_lap_data(
     session_time: float,
     frame: int,
     finished: bool,
+    leader_progress: float = 0.0,
 ) -> bytes:
     pos_of = {car: p + 1 for p, car in enumerate(order)}
     body = bytearray()
     for idx in range(N_CARS):
         rec = bytearray(LAPDATA_SIZE)
         lap_ms = _lap_time_ms(idx, current_lap)
+        lap_dist = _car_lap_distance(order, idx, leader_progress)
+        total_dist = TRACK_LENGTH_M * max(current_lap - 1, 0) + lap_dist
         struct.pack_into("<I", rec, 0, lap_ms)                         # m_lastLapTimeInMS
-        struct.pack_into("<I", rec, 4, lap_ms // 2)                    # m_currentLapTimeInMS
-        struct.pack_into("<f", rec, 20, TRACK_LENGTH_M * 0.5)          # m_lapDistance
-        struct.pack_into("<f", rec, 24, TRACK_LENGTH_M * max(current_lap, 1))  # m_totalDistance
+        struct.pack_into("<I", rec, 4, int(lap_ms * (leader_progress % 1.0)))  # m_currentLapTimeInMS
+        struct.pack_into("<f", rec, 20, lap_dist)                      # m_lapDistance
+        struct.pack_into("<f", rec, 24, total_dist)                    # m_totalDistance
         rec[LAPDATA_POSITION_OFFSET] = pos_of[idx]                     # m_carPosition
         rec[LAPDATA_CURRENT_LAP_OFFSET] = current_lap & 0xFF           # m_currentLapNum
         rec[36] = 0                                                    # m_sector
@@ -397,7 +560,7 @@ def run(
     send(build_event(EVENT_SESSION_STARTED, session_time=session_time, frame=frame))
     frame += 1
     # 2) infos circuit
-    send(build_session(session_time, frame))
+    send(build_session(session_time, frame, total_laps=total_laps))
     frame += 1
     # 3) participants
     send(build_participants(session_time, frame))
@@ -405,7 +568,9 @@ def run(
 
     # 4) état initial : tour 1, ordre de départ
     start_order = order_for_lap(0)
-    send(build_lap_data(start_order, current_lap=1, session_time=session_time, frame=frame, finished=False))
+    send(build_lap_data(start_order, current_lap=1, session_time=session_time, frame=frame, finished=False, leader_progress=0.0))
+    frame += 1
+    send(build_motion(start_order, leader_progress=0.0, session_time=session_time, frame=frame))
     frame += 1
 
     say(f"Départ   : {order_text(start_order)}")
@@ -436,12 +601,12 @@ def run(
         lap_session_time = session_time
         current_lap = lap if finished else lap + 1
 
-        # Mises à jour progressives pendant le tour : la position évolue
-        # petit à petit au lieu de changer brutalement ("non instantané").
-        steps = max(1, steps_per_lap) if step_delay > 0 else 1
+        # Mises à jour progressives pendant le tour : la position et les
+        # coordonnées (X, Z) évoluent le long du tracé de Monza.
+        steps = max(1, steps_per_lap)
         for step in range(1, steps + 1):
             progress = step / steps
-            if step_delay > 0 and step < steps:
+            if step < steps:
                 lap_session_time += (MONZA_LAP_TIME_MS / 1000.0) * (1.0 / steps)
             else:
                 lap_session_time = session_time + MONZA_LAP_TIME_MS / 1000.0
@@ -454,6 +619,14 @@ def run(
                     session_time=lap_session_time,
                     frame=frame,
                     finished=False,
+                    leader_progress=progress,
+                ))
+                frame += 1
+                send(build_motion(
+                    snapshot,
+                    leader_progress=progress,
+                    session_time=lap_session_time,
+                    frame=frame,
                 ))
                 frame += 1
                 if step_delay > 0:
@@ -465,6 +638,14 @@ def run(
             session_time=session_time + MONZA_LAP_TIME_MS / 1000.0,
             frame=frame,
             finished=finished,
+            leader_progress=0.0,
+        ))
+        frame += 1
+        send(build_motion(
+            order,
+            leader_progress=0.0,
+            session_time=session_time + MONZA_LAP_TIME_MS / 1000.0,
+            frame=frame,
         ))
         frame += 1
         session_time += MONZA_LAP_TIME_MS / 1000.0
